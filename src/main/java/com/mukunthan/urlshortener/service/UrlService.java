@@ -7,6 +7,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,8 +17,11 @@ import com.mukunthan.urlshortener.repository.UrlMappingRepository;
 import com.mukunthan.urlshortener.util.Base62;
 
 import lombok.RequiredArgsConstructor;
-
+import lombok.extern.slf4j.Slf4j;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class UrlService {
 
@@ -25,6 +29,15 @@ public class UrlService {
     private static final Set<String> RESERVED = Set.of("api", "actuator", "error", "favicon.ico");
 
     private final UrlMappingRepository repo;
+    private static final String CACHE_PREFIX = "url:";
+
+    
+    private final StringRedisTemplate redis;
+
+    @Value("${app.cache-ttl-hours}")
+    private long cacheTtlHours;
+        
+
 
     @Transactional
     public UrlMapping create(String url, String alias, Integer expiresInDays) {
@@ -50,16 +63,54 @@ public class UrlService {
         return mapping;                                     // 3. saved automatically on commit
     }
 
-    @Transactional(readOnly = true)
     public String resolve(String code) {
-        UrlMapping mapping = repo.findByShortCode(code)
-                .orElseThrow(() -> new NotFoundException(code));
-        if (mapping.getExpiresAt() != null && mapping.getExpiresAt().isBefore(Instant.now())) {
-            throw new NotFoundException(code);
-        }
-        return mapping.getOriginalUrl();
+    String cached = readFromCache(code);
+    if (cached != null) {
+        return cached;                               // cache hit
     }
 
+    UrlMapping mapping = repo.findByShortCode(code)  // cache miss: ask PostgreSQL
+            .orElseThrow(() -> new NotFoundException(code));
+
+    Instant now = Instant.now();
+    if (mapping.getExpiresAt() != null && mapping.getExpiresAt().isBefore(now)) {
+        throw new NotFoundException(code);
+    }
+
+    writeToCache(code, mapping.getOriginalUrl(), ttlFor(mapping, now));
+    return mapping.getOriginalUrl();
+    }
+
+    private Duration ttlFor(UrlMapping mapping, Instant now) {
+        Duration ttl = Duration.ofHours(cacheTtlHours);
+        if (mapping.getExpiresAt() != null) {
+            Duration untilExpiry = Duration.between(now, mapping.getExpiresAt());
+            if (untilExpiry.compareTo(ttl) < 0) {
+                ttl = untilExpiry;   // never keep a link in cache past its own expiry
+            }
+        }
+        return ttl;
+    }
+
+    private String readFromCache(String code) {
+        try {
+            return redis.opsForValue().get(CACHE_PREFIX + code);
+        } catch (Exception e) {
+            log.warn("Redis read failed, falling back to database: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private void writeToCache(String code, String url, Duration ttl) {
+        if (ttl.isZero() || ttl.isNegative()) {
+            return;
+        }
+        try {
+            redis.opsForValue().set(CACHE_PREFIX + code, url, ttl);
+        } catch (Exception e) {
+            log.warn("Redis write failed, continuing without cache: {}", e.getMessage());
+        }
+    }
     private void validateUrl(String url) {
         try {
             URI uri = new URI(url);
