@@ -16,6 +16,10 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, String>> notFound(NotFoundException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
     }
+    @ExceptionHandler(UnauthorizedException.class)
+public ResponseEntity<Map<String, String>> unauthorized(UnauthorizedException ex) {
+    return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", ex.getMessage()));
+}
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException ex) {
@@ -33,6 +37,6 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, String>> conflict(DataIntegrityViolationException ex) {
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Alias already in use"));
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "That value is already in use"));
     }
 }

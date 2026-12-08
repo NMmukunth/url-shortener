@@ -2,24 +2,26 @@ package com.mukunthan.urlshortener.service;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.mukunthan.urlshortener.exception.NotFoundException;
 import com.mukunthan.urlshortener.model.UrlMapping;
+import com.mukunthan.urlshortener.repository.ClickEventRepository;
 import com.mukunthan.urlshortener.repository.UrlMappingRepository;
 import com.mukunthan.urlshortener.util.Base62;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import java.time.Duration;
-import org.springframework.beans.factory.annotation.Value;
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -31,20 +33,38 @@ public class UrlService {
     private final UrlMappingRepository repo;
     private static final String CACHE_PREFIX = "url:";
 
-    
+    private final ClickEventRepository clickRepo;
     private final StringRedisTemplate redis;
 
     @Value("${app.cache-ttl-hours}")
     private long cacheTtlHours;
         
+    @Transactional(readOnly = true)
+    public List<UrlMapping> listForUser(Long userId) {
+    return repo.findByUserIdOrderByCreatedAtDesc(userId);
+    }
 
+@Transactional
+public void delete(String code, Long userId) {
+    UrlMapping mapping = repo.findByShortCode(code)
+            .filter(m -> userId.equals(m.getUserId()))      // only the owner may delete
+            .orElseThrow(() -> new NotFoundException(code)); // same 404 for "not yours" and "doesn't exist"
+    clickRepo.deleteByShortCode(code);
+    repo.delete(mapping);
+    try {
+        redis.delete(CACHE_PREFIX + code);                  // cache invalidation
+    } catch (Exception e) {
+        log.warn("Could not remove '{}' from cache: {}", code, e.getMessage());
+    }
+}
 
-    @Transactional
-    public UrlMapping create(String url, String alias, Integer expiresInDays) {
-        validateUrl(url);
+@Transactional
+public UrlMapping create(String url, String alias, Integer expiresInDays, Long userId) {
+    validateUrl(url);
 
-        UrlMapping mapping = new UrlMapping();
-        mapping.setOriginalUrl(url);
+    UrlMapping mapping = new UrlMapping();
+    mapping.setOriginalUrl(url);
+    mapping.setUserId(userId);
         if (expiresInDays != null) {
             mapping.setExpiresAt(Instant.now().plus(expiresInDays, ChronoUnit.DAYS));
         }
